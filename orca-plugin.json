@@ -1,0 +1,107 @@
+{
+  "manifestVersion": 2,
+  "id": "codex-account-rotator",
+  "name": "Codex Account Rotator",
+  "version": "0.1.0",
+  "description": "Rotate Codex accounts before they hit the usage limit. Watches Orca's usage data and switches the default Codex account at a configurable threshold (default 60%) after working agents finish their current turn.",
+  "icon": "assets/icon.png",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "codex-account-rotator",
+        "title": "Codex Account Rotator",
+        "icon": "gauge",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "codex-rotator.refresh",
+        "title": "Refresh Codex account usage"
+      },
+      {
+        "id": "codex-rotator.switchNow",
+        "title": "Switch to next Codex account"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      }
+    ],
+    "settings": [
+      {
+        "key": "enabled",
+        "title": "Enable automatic rotation",
+        "description": "When off, the plugin only reports usage and does not switch accounts.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "thresholdPercent",
+        "title": "Switch at usage (%)",
+        "description": "Rotate when the active Codex account reaches this percentage of the selected window. Default: 60.",
+        "type": "integer",
+        "default": 60,
+        "minimum": 1,
+        "maximum": 100
+      },
+      {
+        "key": "window",
+        "title": "Usage window",
+        "description": "Which Codex limit window to watch.",
+        "type": "string",
+        "default": "session",
+        "enum": ["session", "weekly"],
+        "enumLabels": ["5-hour (session)", "Weekly"]
+      },
+      {
+        "key": "waitForIdle",
+        "title": "Wait for the current turn to finish",
+        "description": "Do not switch while any agent is working. The switch happens at the next idle point.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "pollSeconds",
+        "title": "Check interval (seconds)",
+        "description": "How often to read Orca's cached account usage. Minimum: 15.",
+        "type": "integer",
+        "default": 60,
+        "minimum": 15,
+        "maximum": 3600
+      },
+      {
+        "key": "notify",
+        "title": "Notify after switching",
+        "description": "Show an Orca notification when an account rotation succeeds.",
+        "type": "boolean",
+        "default": true
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "codex-rotation",
+        "text": "Codex —",
+        "icon": "gauge",
+        "tooltip": "Codex Account Rotator",
+        "command": "codex-rotator.refresh"
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "settings:own" },
+    { "kind": "storage:own" },
+    { "kind": "agent:read" },
+    { "kind": "workspace:read" },
+    { "kind": "notifications:show" }
+  ]
+}
