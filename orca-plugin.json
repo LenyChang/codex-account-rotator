@@ -1,9 +1,9 @@
 {
   "manifestVersion": 2,
   "id": "codex-account-rotator",
-  "name": "Codex Account Rotator",
-  "version": "0.1.0",
-  "description": "Rotate Codex accounts before they hit the usage limit. Watches Orca's usage data and switches the default Codex account at a configurable threshold (default 60%) after working agents finish their current turn.",
+  "name": "Agent Account Rotator",
+  "version": "0.2.0",
+  "description": "Rotate managed accounts for Codex, Claude, Antigravity, OpenCode and Devin before they hit usage limits. Watches Orca's usage data and switches the default account at a configurable threshold (1–99%, default 60%) after working agents finish their current turn.",
   "icon": "assets/icon.png",
   "license": "MIT",
   "engines": {
@@ -16,7 +16,7 @@
     "panels": [
       {
         "id": "codex-account-rotator",
-        "title": "Codex Account Rotator",
+        "title": "Agent Account Rotator",
         "icon": "gauge",
         "entry": "src/panel.tsx",
         "ui": "components"
@@ -24,12 +24,12 @@
     ],
     "commands": [
       {
-        "id": "codex-rotator.refresh",
-        "title": "Refresh Codex account usage"
+        "id": "account-rotator.refresh",
+        "title": "Refresh agent account usage"
       },
       {
-        "id": "codex-rotator.switchNow",
-        "title": "Switch to next Codex account"
+        "id": "account-rotator.switchNext",
+        "title": "Switch to next managed agent account"
       }
     ],
     "events": [
@@ -48,20 +48,28 @@
       {
         "key": "thresholdPercent",
         "title": "Switch at usage (%)",
-        "description": "Rotate when the active Codex account reaches this percentage of the selected window. Default: 60.",
+        "description": "Rotate when the active account reaches this percentage of the selected window. Allowed range: 1–99. Default: 60.",
         "type": "integer",
         "default": 60,
         "minimum": 1,
-        "maximum": 100
+        "maximum": 99
       },
       {
         "key": "window",
         "title": "Usage window",
-        "description": "Which Codex limit window to watch.",
+        "description": "Which account limit window to watch.",
         "type": "string",
         "default": "session",
         "enum": ["session", "weekly"],
         "enumLabels": ["5-hour (session)", "Weekly"]
+      },
+      {
+        "key": "providers",
+        "title": "Providers",
+        "description": "Comma-separated provider ids: codex, claude, antigravity, opencode, devin. Use all to rotate every provider with managed accounts.",
+        "type": "string",
+        "default": "all",
+        "placeholder": "all"
       },
       {
         "key": "waitForIdle",
@@ -89,11 +97,11 @@
     ],
     "statusBarItems": [
       {
-        "id": "codex-rotation",
-        "text": "Codex —",
+        "id": "account-rotation",
+        "text": "Accounts —",
         "icon": "gauge",
-        "tooltip": "Codex Account Rotator",
-        "command": "codex-rotator.refresh"
+        "tooltip": "Agent Account Rotator",
+        "command": "account-rotator.refresh"
       }
     ]
   },

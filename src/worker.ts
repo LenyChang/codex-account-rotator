@@ -1,7 +1,8 @@
 // The plugin's worker. It polls Orca's own account list, watches agent turns, and rotates the
-// default Codex account at the configured usage threshold. Account selection goes through Orca's
-// CLI (`orca account select`) because the plugin host API does not expose account administration.
-import type { OrcaWorkerApi } from 'orca/worker'
+// default account for every enabled provider at the configured usage threshold. Account selection
+// goes through Orca's CLI (`orca account select`) because the plugin host API does not expose
+// account administration.
+import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 import { runOrcaCli } from './cli'
 import {
   accountPercent,
@@ -9,18 +10,27 @@ import {
   nextManagedAccount,
   normalizeSettings,
   parseAccountList,
+  PROVIDER_LABELS,
   selectArgs,
   shouldSwitch,
+  SUPPORTED_PROVIDERS,
   SYSTEM_ACCOUNT_ID
 } from './rotator'
-import type { AccountStatus, LastSwitch, RotatorSettings, RotatorStatus } from './protocol'
+import type {
+  AccountProvider,
+  AccountStatus,
+  LastSwitch,
+  ProviderStatus,
+  RotatorSettings,
+  RotatorStatus
+} from './protocol'
 
-const LAST_SWITCH_KEY = 'lastSwitch.v1'
-const STATUS_BAR_ID = 'codex-rotation'
+const LAST_SWITCHES_KEY = 'lastSwitches.v1'
+const STATUS_BAR_ID = 'account-rotation'
 const MIN_COOLDOWN_MS = 60_000
 
 let worker: OrcaWorkerApi | null = null
-let lastSwitch: LastSwitch | null = null
+let lastSwitches: Partial<Record<AccountProvider, LastSwitch>> = {}
 let lastError: string | null = null
 let current: RotatorStatus = emptyStatus(DEFAULT_SETTINGS)
 let checking = false
@@ -35,14 +45,9 @@ function asRecord(value: unknown): Record<string, unknown> {
 function emptyStatus(settings: RotatorSettings): RotatorStatus {
   return {
     ...settings,
-    activeAccountId: SYSTEM_ACCOUNT_ID,
-    accounts: [],
-    activePercent: null,
-    thresholdReached: false,
-    nextAccountId: null,
+    providers: [],
     workingAgents: 0,
-    lastSwitch,
-    lastError,
+    lastError: null,
     lastCheckedAt: 0,
     busy: false
   }
@@ -62,8 +67,13 @@ function shortId(id: string): string {
   return id === SYSTEM_ACCOUNT_ID ? 'system' : id.slice(0, 6)
 }
 
-function labelFor(id: string): string {
-  return current.accounts.find((account) => account.id === id)?.label ?? shortId(id)
+function providerOf(status: RotatorStatus, provider: AccountProvider): ProviderStatus | null {
+  return status.providers.find((entry) => entry.provider === provider) ?? null
+}
+
+function labelFor(provider: AccountProvider, id: string): string {
+  const status = providerOf(current, provider)
+  return status?.accounts.find((account) => account.id === id)?.label ?? shortId(id)
 }
 
 async function loadSettings(): Promise<RotatorSettings> {
@@ -75,13 +85,18 @@ async function loadSettings(): Promise<RotatorSettings> {
   }
 }
 
-async function loadLastSwitch(orca: OrcaWorkerApi): Promise<void> {
+async function loadLastSwitches(orca: OrcaWorkerApi): Promise<void> {
   try {
-    const rec = asRecord(await orca.storage.get(LAST_SWITCH_KEY))
-    const at = typeof rec.at === 'number' && Number.isFinite(rec.at) ? rec.at : 0
-    const from = typeof rec.from === 'string' ? rec.from : ''
-    const to = typeof rec.to === 'string' ? rec.to : ''
-    if (at > 0 && from && to) lastSwitch = { at, from, to }
+    const rec = asRecord(await orca.storage.get(LAST_SWITCHES_KEY))
+    const loaded: Partial<Record<AccountProvider, LastSwitch>> = {}
+    for (const provider of SUPPORTED_PROVIDERS) {
+      const item = asRecord(rec[provider])
+      const at = typeof item.at === 'number' && Number.isFinite(item.at) ? item.at : 0
+      const from = typeof item.from === 'string' ? item.from : ''
+      const to = typeof item.to === 'string' ? item.to : ''
+      if (at > 0 && from && to) loaded[provider] = { provider, at, from, to }
+    }
+    lastSwitches = loaded
   } catch {
     // storage is optional for the first run; a missing record just means no previous switch
   }
@@ -150,24 +165,24 @@ function publish(): void {
 
 async function updateStatusBar(): Promise<void> {
   if (!worker) return
-  let text = 'Codex off'
+  let text = 'Accounts —'
   let tone: 'neutral' | 'accent' | 'success' | 'warning' | 'danger' = 'neutral'
-  let tooltip = 'Codex Account Rotator'
+  let tooltip = 'Agent Account Rotator'
   if (current.enabled) {
-    const active = current.accounts.find((account) => account.active)
-    const percent = active ? accountPercent(active, current.window) : null
-    if (percent === null) {
-      text = 'Codex ?'
-      tooltip = 'Codex usage is unavailable'
-    } else if (current.thresholdReached) {
-      text = `Codex ${Math.round(percent)}% →`
-      tone = current.nextAccountId ? 'warning' : 'danger'
-      tooltip = current.nextAccountId
-        ? `At ${current.thresholdPercent}% on the ${current.window === 'weekly' ? 'weekly' : '5-hour'} window; waiting to switch`
-        : `At ${current.thresholdPercent}% but no eligible Codex account is below the threshold`
+    const activeProviders = current.providers.filter((entry) => entry.activePercent !== null)
+    const worst = [...activeProviders].sort((a, b) => (b.activePercent ?? 0) - (a.activePercent ?? 0))[0]
+    if (!worst) {
+      text = 'Accounts ?'
+      tooltip = 'Account usage is unavailable'
+    } else if (worst.thresholdReached) {
+      text = `${worst.label} ${Math.round(worst.activePercent ?? 0)}% →`
+      tone = worst.nextAccountId ? 'warning' : 'danger'
+      tooltip = worst.nextAccountId
+        ? `${worst.label} reached ${current.thresholdPercent}%; waiting to switch`
+        : `${worst.label} reached ${current.thresholdPercent}% but no eligible account is below it`
     } else {
-      text = `Codex ${Math.round(percent)}%`
-      tooltip = `Active account at ${Math.round(percent)}% of the ${current.window === 'weekly' ? 'weekly' : '5-hour'} window; switch at ${current.thresholdPercent}%`
+      text = `${worst.label} ${Math.round(worst.activePercent ?? 0)}%`
+      tooltip = `${worst.label} active account at ${Math.round(worst.activePercent ?? 0)}% of the ${current.window === 'weekly' ? 'weekly' : '5-hour'} window; switch at ${current.thresholdPercent}%`
     }
   }
   try {
@@ -177,41 +192,54 @@ async function updateStatusBar(): Promise<void> {
   }
 }
 
-async function performSwitch(toId: string, fromId: string, settings: RotatorSettings): Promise<{ ok: boolean; error?: string }> {
+async function performSwitch(
+  provider: AccountProvider,
+  toId: string,
+  fromId: string,
+  settings: RotatorSettings
+): Promise<{ ok: boolean; error?: string }> {
   if (!worker || switching) return { ok: false, error: 'A switch is already in progress' }
   switching = true
-  const fromLabel = labelFor(fromId)
-  const toLabel = labelFor(toId)
+  const providerLabel = PROVIDER_LABELS[provider]
+  const fromLabel = labelFor(provider, fromId)
+  const toLabel = labelFor(provider, toId)
   try {
-    await runOrcaCli(selectArgs(toId))
+    await runOrcaCli(selectArgs(provider, toId))
     const at = Date.now()
-    lastSwitch = { at, from: fromId, to: toId }
+    const record: LastSwitch = { provider, at, from: fromId, to: toId }
+    lastSwitches = { ...lastSwitches, [provider]: record }
     try {
-      await worker.storage.set(LAST_SWITCH_KEY, { at, from: fromId, to: toId })
+      await worker.storage.set(LAST_SWITCHES_KEY, lastSwitches as unknown as JsonValue)
     } catch {
       // the in-memory guard still protects this run
     }
-    const accounts = current.accounts.map((account) => ({ ...account, active: account.id === toId }))
-    const nextActive = accounts.find((account) => account.id === toId)
-    const activePercent = nextActive ? accountPercent(nextActive, settings.window) : null
     current = {
       ...current,
-      activeAccountId: toId,
-      accounts,
-      activePercent,
-      thresholdReached: activePercent !== null && activePercent >= settings.thresholdPercent,
-      nextAccountId: null,
-      lastSwitch,
+      providers: current.providers.map((entry) => {
+        if (entry.provider !== provider) return entry
+        const accounts = entry.accounts.map((account) => ({ ...account, active: account.id === toId }))
+        const active = accounts.find((account) => account.id === toId)
+        const activePercent = active ? accountPercent(active, settings.window) : null
+        return {
+          ...entry,
+          activeAccountId: toId,
+          accounts,
+          activePercent,
+          thresholdReached: activePercent !== null && activePercent >= settings.thresholdPercent,
+          nextAccountId: null,
+          lastSwitch: record
+        }
+      }),
       lastError: null,
       lastCheckedAt: at,
       busy: false
     }
     lastError = null
-    worker.log(`switched Codex account ${shortId(fromId)} -> ${shortId(toId)}`)
+    worker.log(`switched ${provider} account ${shortId(fromId)} -> ${shortId(toId)}`)
     if (settings.notify) {
       try {
         await worker.host.call('notifications.show', {
-          title: 'Codex account rotated',
+          title: `${providerLabel} account rotated`,
           body: `Switched from ${fromLabel} to ${toLabel} at ${settings.thresholdPercent}% usage.`
         })
       } catch {
@@ -222,7 +250,7 @@ async function performSwitch(toId: string, fromId: string, settings: RotatorSett
     return { ok: true }
   } catch (error) {
     lastError = describeError(error)
-    worker.log(`switch failed: ${lastError}`)
+    worker.log(`switch failed for ${provider}: ${lastError}`)
     current = { ...current, lastError, busy: false }
     return { ok: false, error: lastError }
   } finally {
@@ -235,28 +263,35 @@ async function runCheck(): Promise<void> {
   checking = true
   const settings = await loadSettings()
   if (!settings.enabled) {
-    current = { ...emptyStatus(settings), lastSwitch, lastError, lastCheckedAt: Date.now(), busy: false }
+    current = { ...emptyStatus(settings), lastError, lastCheckedAt: Date.now(), busy: false }
     checking = false
     publish()
     return
   }
   try {
     const parsed = await readSnapshot(settings)
-    let workingAgents = 0
-    if (parsed.thresholdReached && settings.waitForIdle) workingAgents = await countWorkingAgents(worker)
+    const providers = parsed.providers.map((provider) => ({
+      ...provider,
+      lastSwitch: lastSwitches[provider.provider] ?? null
+    }))
+    const anyThreshold = providers.some((provider) => provider.thresholdReached)
+    const workingAgents = anyThreshold && settings.waitForIdle ? await countWorkingAgents(worker) : 0
     const now = Date.now()
     current = {
       ...settings,
-      ...parsed,
+      providers,
       workingAgents,
-      lastSwitch,
       lastError: null,
       lastCheckedAt: now,
       busy: false
     }
     lastError = null
-    if (shouldSwitch(current, settings, workingAgents, now, cooldownMs(settings)) && parsed.nextAccountId) {
-      await performSwitch(parsed.nextAccountId, parsed.activeAccountId, settings)
+    const targets = current.providers.filter((provider) =>
+      shouldSwitch(provider, settings, workingAgents, now, cooldownMs(settings))
+    )
+    for (const target of targets) {
+      if (!target.nextAccountId) continue
+      await performSwitch(target.provider, target.nextAccountId, target.activeAccountId, settings)
     }
     publish()
   } catch (error) {
@@ -268,17 +303,42 @@ async function runCheck(): Promise<void> {
   }
 }
 
-async function manualSwitch(): Promise<void> {
+async function manualSwitch(provider: AccountProvider): Promise<void> {
   if (!worker) throw new Error('Worker is not running')
   if (switching) throw new Error('A switch is already in progress')
+  if (!SUPPORTED_PROVIDERS.includes(provider)) throw new Error(`Unsupported provider: ${provider}`)
   const settings = await loadSettings()
   const parsed = await readSnapshot(settings)
-  const next = nextManagedAccount(parsed.accounts, parsed.activeAccountId)
-  if (!next) throw new Error('No other managed Codex account is available')
-  current = { ...current, ...settings, ...parsed, lastSwitch, lastError, busy: true }
-  const result = await performSwitch(next, parsed.activeAccountId, settings)
-  if (!result.ok) throw new Error(result.error ?? 'Could not switch Codex account')
+  const status = parsed.providers.find((entry) => entry.provider === provider)
+  if (!status) throw new Error(`No ${PROVIDER_LABELS[provider]} account is available`)
+  const next = nextManagedAccount(status.accounts, status.activeAccountId)
+  if (!next) throw new Error(`No other managed ${PROVIDER_LABELS[provider]} account is available`)
+  current = {
+    ...current,
+    ...settings,
+    providers: parsed.providers.map((entry) => ({
+      ...entry,
+      lastSwitch: lastSwitches[entry.provider] ?? null
+    })),
+    lastError,
+    busy: true
+  }
+  const result = await performSwitch(provider, next, status.activeAccountId, settings)
+  if (!result.ok) throw new Error(result.error ?? `Could not switch ${PROVIDER_LABELS[provider]} account`)
   publish()
+}
+
+async function manualSwitchFirst(): Promise<void> {
+  if (!worker) throw new Error('Worker is not running')
+  const settings = await loadSettings()
+  const parsed = await readSnapshot(settings)
+  for (const provider of parsed.providers) {
+    if (nextManagedAccount(provider.accounts, provider.activeAccountId)) {
+      await manualSwitch(provider.provider)
+      return
+    }
+  }
+  throw new Error('No provider has another managed account to switch to')
 }
 
 function scheduleCheck(delayMs: number): void {
@@ -296,7 +356,7 @@ function schedulePoll(settings: RotatorSettings): void {
 
 export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   worker = orca
-  await loadLastSwitch(orca)
+  await loadLastSwitches(orca)
   const settings = await loadSettings()
   current = emptyStatus(settings)
 
@@ -305,17 +365,17 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     await runCheck()
     return current
   })
-  orca.panels.handle('rotator.switchNow', async () => {
-    await manualSwitch()
+  orca.panels.handle('rotator.switchNow', async ({ provider }) => {
+    await manualSwitch(provider)
     return current
   })
-  orca.commands.register('codex-rotator.refresh', () => {
+  orca.commands.register('account-rotator.refresh', () => {
     void runCheck()
-    return 'Checking Codex usage…'
+    return 'Checking account usage…'
   })
-  orca.commands.register('codex-rotator.switchNow', async () => {
-    await manualSwitch()
-    return 'Switched to the next Codex account.'
+  orca.commands.register('account-rotator.switchNext', async () => {
+    await manualSwitchFirst()
+    return 'Switched to the next managed account.'
   })
   orca.events.on('agent.status.changed', () => scheduleCheck(800))
   orca.settings.onDidChange(() => {

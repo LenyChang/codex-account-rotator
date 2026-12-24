@@ -1,16 +1,14 @@
 import { defineCheck } from 'orca/testing'
-import type { RotatorStatus } from './protocol'
+import type { ProviderStatus, RotatorStatus } from './protocol'
 
 const A = 'aaaaaaaa-1111-4111-8111-111111111111'
 const B = 'bbbbbbbb-2222-4222-8222-222222222222'
+const C = 'cccccccc-3333-4333-8333-333333333333'
+const D = 'dddddddd-4444-4444-8444-444444444444'
 
-const atThreshold: RotatorStatus = {
-  enabled: true,
-  thresholdPercent: 60,
-  window: 'session',
-  waitForIdle: true,
-  pollSeconds: 60,
-  notify: true,
+const codex: ProviderStatus = {
+  provider: 'codex',
+  label: 'Codex',
   activeAccountId: A,
   accounts: [
     {
@@ -43,8 +41,57 @@ const atThreshold: RotatorStatus = {
   activePercent: 60,
   thresholdReached: true,
   nextAccountId: B,
+  lastSwitch: null
+}
+
+const claude: ProviderStatus = {
+  provider: 'claude',
+  label: 'Claude',
+  activeAccountId: C,
+  accounts: [
+    {
+      id: C,
+      shortId: 'cccccc',
+      label: 'Claude Max',
+      managed: true,
+      active: true,
+      sessionPercent: 70,
+      weeklyPercent: 10,
+      sessionResetsAt: 0,
+      weeklyResetsAt: 0,
+      status: 'ok',
+      updatedAt: 1
+    },
+    {
+      id: D,
+      shortId: 'dddddd',
+      label: 'Claude Team',
+      managed: true,
+      active: false,
+      sessionPercent: 10,
+      weeklyPercent: 5,
+      sessionResetsAt: 0,
+      weeklyResetsAt: 0,
+      status: 'ok',
+      updatedAt: 1
+    }
+  ],
+  activePercent: 70,
+  thresholdReached: true,
+  nextAccountId: D,
+  lastSwitch: null
+}
+
+const atThreshold: RotatorStatus = {
+  enabled: true,
+  thresholdPercent: 60,
+  window: 'session',
+  providerFilter: 'all',
+  waitForIdle: true,
+  pollSeconds: 60,
+  notify: true,
+  providers: [codex, claude],
   workingAgents: 0,
-  lastSwitch: null,
   lastError: null,
   lastCheckedAt: 1,
   busy: false
@@ -61,10 +108,7 @@ export default defineCheck({
     requests: {
       'rotator.status': {
         ...atThreshold,
-        accounts: [],
-        activePercent: null,
-        thresholdReached: false,
-        nextAccountId: null
+        providers: []
       }
     }
   }

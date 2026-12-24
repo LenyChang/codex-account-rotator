@@ -14,7 +14,7 @@ import {
   Text,
   type PanelContext
 } from 'orca'
-import type { RotatorStatus } from './protocol'
+import type { AccountProvider, ProviderStatus, RotatorStatus } from './protocol'
 
 const status = atom<RotatorStatus | null>(null)
 const busy = atom(false)
@@ -31,8 +31,17 @@ function errorText(value: unknown): string {
 
 function badgeTone(s: RotatorStatus): Tone {
   if (!s.enabled) return 'neutral'
-  if (!s.thresholdReached) return 'accent'
-  return s.nextAccountId ? 'warning' : 'danger'
+  if (!s.providers.some((provider) => provider.thresholdReached)) return 'accent'
+  return s.providers.some((provider) => provider.thresholdReached && provider.nextAccountId) ? 'warning' : 'danger'
+}
+
+function percentText(value: number | null): string {
+  return value === null ? '—' : `${Math.round(value)}%`
+}
+
+function providerTone(provider: ProviderStatus): Tone {
+  if (!provider.thresholdReached) return 'accent'
+  return provider.nextAccountId ? 'warning' : 'danger'
 }
 
 async function refresh(): Promise<void> {
@@ -47,11 +56,11 @@ async function refresh(): Promise<void> {
   }
 }
 
-async function switchNow(): Promise<void> {
+async function switchNow(provider: AccountProvider): Promise<void> {
   set(busy, true)
   set(error, null)
   try {
-    set(status, await plugin.request('rotator.switchNow'))
+    set(status, await plugin.request('rotator.switchNow', { provider }))
   } catch (e) {
     set(error, errorText(e))
   } finally {
@@ -75,25 +84,23 @@ export default function Panel() {
   if (!s) {
     return (
       <Stack gap="sm">
-        <Heading>Codex Account Rotator</Heading>
+        <Heading>Agent Account Rotator</Heading>
         <Text muted>Reading Orca account usage…</Text>
         {e ? <Text tone="danger">{e}</Text> : null}
       </Stack>
     )
   }
 
-  const active = s.accounts.find((account) => account.active)
   const windowText = s.window === 'weekly' ? 'weekly' : '5-hour'
-  const hasOtherManaged = s.accounts.some((account) => account.managed && !account.active)
 
   return (
     <Stack gap="md">
       <Row justify="between">
-        <Heading>Codex Account Rotator</Heading>
+        <Heading>Agent Account Rotator</Heading>
         <Badge tone={badgeTone(s)}>{s.enabled ? `${s.thresholdPercent}% · ${windowText}` : 'Paused'}</Badge>
       </Row>
       <Text muted size="xs">
-        Switches the default Codex account when the active account reaches {s.thresholdPercent}% of the {windowText} window
+        Switches each provider's default account when its active account reaches {s.thresholdPercent}% of the {windowText} window
         {s.waitForIdle ? ', after working agents finish their current turn' : ''}. Existing chats keep their account until restarted.
       </Text>
 
@@ -104,85 +111,83 @@ export default function Panel() {
         </Card>
       ) : null}
 
-      <Card title="Active account" description={active ? active.label : 'No active Codex account'}>
-        {active ? (
-          <Stack gap="xs">
-            <Row justify="between">
-              <Text weight="semibold">{active.label}</Text>
-              <Text muted size="xs">
-                {active.shortId}
-              </Text>
-            </Row>
-            <Progress label="5-hour window" value={active.sessionPercent ?? 0} />
-            <Progress label="Weekly window" value={active.weeklyPercent ?? 0} />
-            <Text muted size="xs">
-              {active.sessionPercent === null && active.weeklyPercent === null
-                ? 'Usage unavailable'
-                : 'Usage as last reported by Orca'}
-            </Text>
-          </Stack>
-        ) : (
-          <Text muted size="xs">
-            Orca did not report an active Codex account.
-          </Text>
-        )}
-      </Card>
-
-      <Stack gap="xs">
-        <Text weight="semibold">Accounts</Text>
-        {s.accounts.length === 0 ? (
-          <Text muted size="xs">
-            No managed Codex accounts reported.
-          </Text>
-        ) : (
-          s.accounts.map((account) => (
-            <Card key={account.id} title={account.label} description={account.active ? 'Active' : account.managed ? 'Managed' : 'System'}>
-              <Row justify="between">
-                <Text muted size="xs">
-                  5-hour
-                </Text>
-                <Text>{account.sessionPercent === null ? '—' : `${Math.round(account.sessionPercent)}%`}</Text>
-              </Row>
-              <Row justify="between">
-                <Text muted size="xs">
-                  Weekly
-                </Text>
-                <Text>{account.weeklyPercent === null ? '—' : `${Math.round(account.weeklyPercent)}%`}</Text>
-              </Row>
+      {s.providers.length === 0 ? (
+        <Text muted size="xs">
+          No managed accounts reported. Add accounts in Orca Settings → AI Provider Accounts, or set Providers to `all`.
+        </Text>
+      ) : (
+        s.providers.map((provider) => {
+          const active = provider.accounts.find((account) => account.active)
+          const hasOtherManaged = provider.accounts.some((account) => account.managed && !account.active)
+          return (
+            <Card
+              key={provider.provider}
+              title={provider.label}
+              description={`${provider.accounts.length} account${provider.accounts.length === 1 ? '' : 's'}`}
+            >
+              <Stack gap="xs">
+                <Row justify="between">
+                  <Text weight="semibold">{active ? active.label : 'No active account'}</Text>
+                  <Badge tone={providerTone(provider)}>{percentText(provider.activePercent)}</Badge>
+                </Row>
+                <Progress label="5-hour window" value={active?.sessionPercent ?? 0} />
+                <Progress label="Weekly window" value={active?.weeklyPercent ?? 0} />
+                {provider.accounts.map((account) => (
+                  <Row key={account.id} justify="between">
+                    <Text muted size="xs">
+                      {account.label} · {account.shortId}
+                      {account.active ? ' · active' : ''}
+                    </Text>
+                    <Text size="xs">
+                      {percentText(account.sessionPercent)} / {percentText(account.weeklyPercent)}
+                    </Text>
+                  </Row>
+                ))}
+                {provider.thresholdReached && provider.nextAccountId && s.workingAgents > 0 ? (
+                  <Text muted size="xs">
+                    Waiting for {s.workingAgents} working agent{s.workingAgents === 1 ? '' : 's'} to finish before switching.
+                  </Text>
+                ) : null}
+                {provider.thresholdReached && provider.nextAccountId && s.workingAgents === 0 ? (
+                  <Text muted size="xs">
+                    Threshold reached; the next eligible account is queued.
+                  </Text>
+                ) : null}
+                {provider.thresholdReached && !provider.nextAccountId ? (
+                  <Text tone="danger" size="xs">
+                    Threshold reached, but no other managed account is below the threshold.
+                  </Text>
+                ) : null}
+                {provider.lastSwitch ? (
+                  <Text muted size="xs">
+                    Last switch: {new Date(provider.lastSwitch.at).toLocaleString()} · {provider.lastSwitch.from.slice(0, 6)} →{' '}
+                    {provider.lastSwitch.to.slice(0, 6)}
+                  </Text>
+                ) : null}
+                <Row gap="xs">
+                  <Button
+                    variant="outline"
+                    onPress={() => void switchNow(provider.provider)}
+                    disabled={b || !hasOtherManaged}
+                  >
+                    Switch {provider.label} now
+                  </Button>
+                </Row>
+              </Stack>
             </Card>
-          ))
-        )}
-      </Stack>
+          )
+        })
+      )}
 
       <Row gap="xs">
         <Button onPress={() => void refresh()} disabled={b}>
           {b ? 'Working…' : 'Refresh'}
         </Button>
-        <Button variant="outline" onPress={() => void switchNow()} disabled={b || !hasOtherManaged}>
-          Switch now
-        </Button>
       </Row>
 
-      {s.thresholdReached && s.nextAccountId ? (
-        <Text muted size="xs">
-          {s.workingAgents > 0
-            ? `Waiting for ${s.workingAgents} working agent${s.workingAgents === 1 ? '' : 's'} to finish before switching.`
-            : 'Threshold reached; the next eligible account is queued.'}
-        </Text>
-      ) : null}
-      {s.thresholdReached && !s.nextAccountId ? (
-        <Text tone="danger" size="xs">
-          Threshold reached, but no other managed account is below the threshold.
-        </Text>
-      ) : null}
-      {s.lastSwitch ? (
-        <Text muted size="xs">
-          Last switch: {new Date(s.lastSwitch.at).toLocaleString()} · {s.lastSwitch.from.slice(0, 6)} → {s.lastSwitch.to.slice(0, 6)}
-        </Text>
-      ) : null}
       <Text muted size="xs">
         Polls every {s.pollSeconds}s · {s.notify ? 'notifications on' : 'notifications off'} ·{' '}
-        {s.waitForIdle ? 'waits for idle' : 'switches immediately'}
+        {s.waitForIdle ? 'waits for idle' : 'switches immediately'} · providers: {s.providerFilter}
       </Text>
     </Stack>
   )

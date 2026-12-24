@@ -2,17 +2,21 @@
 export {}
 
 export type RotationWindow = 'session' | 'weekly'
+export type AccountProvider = 'codex' | 'claude' | 'antigravity' | 'opencode' | 'devin'
 
 export interface RotatorSettings {
   enabled: boolean
   thresholdPercent: number
   window: RotationWindow
+  /** Comma-separated provider ids, or `all`. */
+  providerFilter: string
   waitForIdle: boolean
   pollSeconds: number
   notify: boolean
 }
 
 export interface LastSwitch {
+  provider: AccountProvider
   at: number
   from: string
   to: string
@@ -32,14 +36,20 @@ export interface AccountStatus {
   updatedAt: number
 }
 
-export interface RotatorStatus extends RotatorSettings {
+export interface ProviderStatus {
+  provider: AccountProvider
+  label: string
   activeAccountId: string
   accounts: AccountStatus[]
   activePercent: number | null
   thresholdReached: boolean
   nextAccountId: string | null
-  workingAgents: number
   lastSwitch: LastSwitch | null
+}
+
+export interface RotatorStatus extends RotatorSettings {
+  providers: ProviderStatus[]
+  workingAgents: number
   lastError: string | null
   lastCheckedAt: number
   busy: boolean
@@ -49,7 +59,7 @@ declare module 'orca' {
   interface PluginRequests {
     'rotator.status': { output: RotatorStatus }
     'rotator.refresh': { output: RotatorStatus }
-    'rotator.switchNow': { output: RotatorStatus }
+    'rotator.switchNow': { input: { provider: AccountProvider }; output: RotatorStatus }
   }
   interface PluginPanelEvents {
     'rotator.changed': RotatorStatus

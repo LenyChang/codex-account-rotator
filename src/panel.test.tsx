@@ -1,18 +1,16 @@
 import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
-import type { RotatorStatus } from './protocol'
+import type { ProviderStatus, RotatorStatus } from './protocol'
 
 const A = 'aaaaaaaa-1111-4111-8111-111111111111'
 const B = 'bbbbbbbb-2222-4222-8222-222222222222'
+const C = 'cccccccc-3333-4333-8333-333333333333'
+const D = 'dddddddd-4444-4444-8444-444444444444'
 
-function status(overrides: Partial<RotatorStatus> = {}): RotatorStatus {
+function codexProvider(overrides: Partial<ProviderStatus> = {}): ProviderStatus {
   return {
-    enabled: true,
-    thresholdPercent: 60,
-    window: 'session',
-    waitForIdle: true,
-    pollSeconds: 60,
-    notify: true,
+    provider: 'codex',
+    label: 'Codex',
     activeAccountId: A,
     accounts: [
       {
@@ -45,8 +43,62 @@ function status(overrides: Partial<RotatorStatus> = {}): RotatorStatus {
     activePercent: 60,
     thresholdReached: true,
     nextAccountId: B,
-    workingAgents: 0,
     lastSwitch: null,
+    ...overrides
+  }
+}
+
+function claudeProvider(): ProviderStatus {
+  return {
+    provider: 'claude',
+    label: 'Claude',
+    activeAccountId: C,
+    accounts: [
+      {
+        id: C,
+        shortId: 'cccccc',
+        label: 'Claude Max',
+        managed: true,
+        active: true,
+        sessionPercent: 70,
+        weeklyPercent: 10,
+        sessionResetsAt: 0,
+        weeklyResetsAt: 0,
+        status: 'ok',
+        updatedAt: 1
+      },
+      {
+        id: D,
+        shortId: 'dddddd',
+        label: 'Claude Team',
+        managed: true,
+        active: false,
+        sessionPercent: 10,
+        weeklyPercent: 5,
+        sessionResetsAt: 0,
+        weeklyResetsAt: 0,
+        status: 'ok',
+        updatedAt: 1
+      }
+    ],
+    activePercent: 70,
+    thresholdReached: true,
+    nextAccountId: D,
+    lastSwitch: null
+  }
+}
+
+function status(overrides: Partial<RotatorStatus> = {}): RotatorStatus {
+  return {
+    enabled: true,
+    thresholdPercent: 60,
+    window: 'session',
+    providerFilter: 'all',
+    waitForIdle: true,
+    pollSeconds: 60,
+    notify: true,
+    providers: [codexProvider(), claudeProvider()],
+    workingAgents: 0,
     lastError: null,
     lastCheckedAt: 1,
     busy: false,
@@ -54,23 +106,34 @@ function status(overrides: Partial<RotatorStatus> = {}): RotatorStatus {
   }
 }
 
-test('shows the active account and threshold state', async () => {
+test('shows every provider and can switch one provider now', async () => {
+  const switched = status({
+    providers: [
+      codexProvider({
+        thresholdReached: false,
+        nextAccountId: null,
+        lastSwitch: { provider: 'codex', at: 10, from: A, to: B }
+      }),
+      claudeProvider()
+    ]
+  })
   const host = mockHost({
     results: { 'statusBar.update': () => ({ ok: true }) },
     requests: {
       'rotator.status': status(),
       'rotator.refresh': status(),
-      'rotator.switchNow': status({ thresholdReached: false, nextAccountId: null, lastSwitch: { at: 10, from: A, to: B } })
+      'rotator.switchNow': () => switched
     }
   })
   const view = await mount(panel, { host })
   assert.ok(view.find({ text: '60% · 5-hour' }))
   assert.ok(view.find({ text: 'Threshold reached; the next eligible account is queued.' }))
   assert.ok(view.find({ text: 'Personal (Plus)' }))
+  assert.ok(view.find({ text: 'Claude Max' }))
   assert.equal(view.refusals.length, 0)
   assert.deepEqual(view.errors, [])
 
-  await view.press({ text: 'Switch now' })
+  await view.press({ text: 'Switch Codex now' })
   assert.ok(view.find({ text: /Last switch:/ }))
   assert.deepEqual(view.errors, [])
   await view.unmount()
@@ -82,13 +145,13 @@ test('shows the idle wait and disables switching with no other account', async (
     requests: {
       'rotator.status': status({
         workingAgents: 2,
-        accounts: [status().accounts[0]]
+        providers: [codexProvider({ accounts: [codexProvider().accounts[0]] })]
       })
     }
   })
   const view = await mount(panel, { host })
   assert.ok(view.find({ text: 'Waiting for 2 working agents to finish before switching.' }))
-  const button = view.find({ role: 'button', text: 'Switch now' })
+  const button = view.find({ role: 'button', text: 'Switch Codex now' })
   assert.ok(button)
   assert.equal(button?.disabled, true)
   await view.unmount()

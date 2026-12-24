@@ -11,7 +11,7 @@ test('reports a paused status without touching the CLI', async () => {
   assert.equal(status.enabled, false)
   assert.equal(status.thresholdPercent, 60)
   assert.equal(status.window, 'session')
-  assert.equal(status.accounts.length, 0)
+  assert.equal(status.providers.length, 0)
   assert.equal(worker.refusals.length, 0)
   assert.ok(worker.posts.some((post) => post.event === 'rotator.changed'))
   await worker.deactivate()
