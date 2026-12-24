@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "codex-account-rotator",
   "name": "Agent Account Rotator",
-  "version": "0.2.0",
-  "description": "Rotate managed accounts for Codex, Claude, Antigravity, OpenCode and Devin before they hit usage limits. Watches Orca's usage data and switches the default account at a configurable threshold (1–99%, default 60%) after working agents finish their current turn.",
+  "version": "0.3.0",
+  "description": "Select a lower-usage default account for new agent launches at 1–99% used (default 60%). Supports Orca's managed providers. Existing chats keep their accounts; this plugin does not migrate them or enforce per-chat limits.",
   "icon": "assets/icon.png",
   "license": "MIT",
   "engines": {
@@ -41,14 +41,14 @@
       {
         "key": "enabled",
         "title": "Enable automatic rotation",
-        "description": "When off, the plugin only reports usage and does not switch accounts.",
+        "description": "When off, automatic checks and switches are paused. Manual switching is still available.",
         "type": "boolean",
         "default": true
       },
       {
         "key": "thresholdPercent",
         "title": "Switch at usage (%)",
-        "description": "Rotate when the active account reaches this percentage of the selected window. Allowed range: 1–99. Default: 60.",
+        "description": "Change the default for new launches when it reaches this percentage USED. Existing chats are not migrated. Allowed range: 1–99. Default: 60.",
         "type": "integer",
         "default": 60,
         "minimum": 1,
@@ -70,13 +70,6 @@
         "type": "string",
         "default": "all",
         "placeholder": "all"
-      },
-      {
-        "key": "waitForIdle",
-        "title": "Wait for the current turn to finish",
-        "description": "Do not switch while any agent is working. The switch happens at the next idle point.",
-        "type": "boolean",
-        "default": true
       },
       {
         "key": "pollSeconds",
@@ -109,7 +102,6 @@
     { "kind": "settings:own" },
     { "kind": "storage:own" },
     { "kind": "agent:read" },
-    { "kind": "workspace:read" },
     { "kind": "notifications:show" }
   ]
 }

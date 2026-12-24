@@ -24,6 +24,7 @@ function codexProvider(overrides: Partial<ProviderStatus> = {}): ProviderStatus 
         sessionResetsAt: 0,
         weeklyResetsAt: 0,
         status: 'ok',
+        usageWarning: null,
         updatedAt: 1
       },
       {
@@ -37,6 +38,7 @@ function codexProvider(overrides: Partial<ProviderStatus> = {}): ProviderStatus 
         sessionResetsAt: 0,
         weeklyResetsAt: 0,
         status: 'ok',
+        usageWarning: null,
         updatedAt: 1
       }
     ],
@@ -65,6 +67,7 @@ function claudeProvider(): ProviderStatus {
         sessionResetsAt: 0,
         weeklyResetsAt: 0,
         status: 'ok',
+        usageWarning: null,
         updatedAt: 1
       },
       {
@@ -78,6 +81,7 @@ function claudeProvider(): ProviderStatus {
         sessionResetsAt: 0,
         weeklyResetsAt: 0,
         status: 'ok',
+        usageWarning: null,
         updatedAt: 1
       }
     ],
@@ -94,7 +98,6 @@ function status(overrides: Partial<RotatorStatus> = {}): RotatorStatus {
     thresholdPercent: 60,
     window: 'session',
     providerFilter: 'all',
-    waitForIdle: true,
     pollSeconds: 60,
     notify: true,
     providers: [codexProvider(), claudeProvider()],
@@ -127,19 +130,19 @@ test('shows every provider and can switch one provider now', async () => {
   })
   const view = await mount(panel, { host })
   assert.ok(view.find({ text: '60% · 5-hour' }))
-  assert.ok(view.find({ text: 'Threshold reached; the next eligible account is queued.' }))
-  assert.ok(view.find({ text: 'Personal (Plus)' }))
-  assert.ok(view.find({ text: 'Claude Max' }))
+  assert.ok(view.find({ text: 'Threshold reached; checking the switch cooldown and current account state.' }))
+  assert.ok(view.find({ text: /Personal \(Plus\)/ }))
+  assert.ok(view.find({ text: /Claude Max/ }))
   assert.equal(view.refusals.length, 0)
   assert.deepEqual(view.errors, [])
 
   await view.press({ text: 'Switch Codex now' })
-  assert.ok(view.find({ text: /Last switch:/ }))
+  assert.ok(view.find({ text: /Last default switch/ }))
   assert.deepEqual(view.errors, [])
   await view.unmount()
 })
 
-test('shows the idle wait and disables switching with no other account', async () => {
+test('warns that existing chats are not migrated and disables switching with no eligible account', async () => {
   const host = mockHost({
     results: { 'statusBar.update': () => ({ ok: true }) },
     requests: {
@@ -150,9 +153,29 @@ test('shows the idle wait and disables switching with no other account', async (
     }
   })
   const view = await mount(panel, { host })
-  assert.ok(view.find({ text: 'Waiting for 2 working agents to finish before switching.' }))
+  assert.ok(view.find({ text: /Existing chats can keep using the old account/ }))
   const button = view.find({ role: 'button', text: 'Switch Codex now' })
   assert.ok(button)
   assert.equal(button?.disabled, true)
+  await view.unmount()
+})
+
+test('an exhausted old account stays visible even when the new default is below threshold', async () => {
+  const p = codexProvider({ activeAccountId: B, activePercent: 13, thresholdReached: false, nextAccountId: null })
+  p.accounts = p.accounts.map((a) => ({ ...a, active: a.id === B, sessionPercent: a.id === A ? 100 : 13 }))
+  const view = await mount(panel, { host: mockHost({ requests: { 'rotator.status': status({ providers: [p] }) } }) })
+  assert.ok(view.find({ text: /aaaaaa above threshold/ }))
+  assert.ok(view.find({ text: /100% used/ }))
+  assert.equal(view.find({ role: 'button', text: 'Switch Codex now' })?.disabled, true)
+  await view.unmount()
+})
+
+test('missing usage is shown as unknown, not empty progress bars', async () => {
+  const p = codexProvider({ activePercent: null, thresholdReached: false, nextAccountId: null })
+  p.accounts = p.accounts.map((a) => ({ ...a, sessionPercent: null, weeklyPercent: null, usageWarning: 'Usage unavailable' }))
+  const view = await mount(panel, { host: mockHost({ requests: { 'rotator.status': status({ providers: [p] }) } }) })
+  assert.ok(view.find({ text: '5-hour usage unavailable' }))
+  assert.ok(view.find({ text: 'Weekly usage unavailable' }))
+  assert.equal(JSON.stringify(view.tree()).includes('"type":"Progress"'), false)
   await view.unmount()
 })

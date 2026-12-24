@@ -10,7 +10,6 @@ export interface RotatorSettings {
   window: RotationWindow
   /** Comma-separated provider ids, or `all`. */
   providerFilter: string
-  waitForIdle: boolean
   pollSeconds: number
   notify: boolean
 }
@@ -20,6 +19,7 @@ export interface LastSwitch {
   at: number
   from: string
   to: string
+  reason?: 'threshold' | 'manual'
 }
 
 export interface AccountStatus {
@@ -34,6 +34,7 @@ export interface AccountStatus {
   weeklyResetsAt: number | null
   status: string
   updatedAt: number
+  usageWarning: string | null
 }
 
 export interface ProviderStatus {

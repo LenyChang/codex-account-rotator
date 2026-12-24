@@ -23,7 +23,6 @@ export const DEFAULT_SETTINGS: RotatorSettings = {
   thresholdPercent: 60,
   window: 'session',
   providerFilter: 'all',
-  waitForIdle: true,
   pollSeconds: 60,
   notify: true
 }
@@ -62,7 +61,6 @@ export function normalizeSettings(raw: unknown): RotatorSettings {
     thresholdPercent: boundedNumber(rec.thresholdPercent, DEFAULT_SETTINGS.thresholdPercent, 1, 99),
     window: rec.window === 'weekly' ? 'weekly' : 'session',
     providerFilter: providers && providers !== 'all' ? providers : 'all',
-    waitForIdle: booleanValue(rec.waitForIdle, DEFAULT_SETTINGS.waitForIdle),
     pollSeconds: boundedNumber(rec.pollSeconds, DEFAULT_SETTINGS.pollSeconds, 15, 3600),
     notify: booleanValue(rec.notify, DEFAULT_SETTINGS.notify)
   }
@@ -85,8 +83,9 @@ function windowReading(raw: unknown, now: number): WindowReading | null {
   const used = finiteNumber(rec.usedPercent)
   if (used === null) return null
   const resetsAt = finiteNumber(rec.resetsAt)
-  // A window whose reset time passed describes a period that is over.
-  const percent = resetsAt !== null && resetsAt > 0 && resetsAt <= now ? 0 : Math.max(0, Math.min(100, used))
+  // A past reset is not evidence of zero usage. Wait for a new reading.
+  if (resetsAt !== null && resetsAt > 0 && resetsAt <= now) return null
+  const percent = Math.max(0, Math.min(100, used))
   return { percent, resetsAt: resetsAt !== null && resetsAt > 0 ? resetsAt : null }
 }
 
@@ -101,6 +100,13 @@ function accountFrom(
   const rec = asRecord(usage)
   const session = windowReading(rec.session, now)
   const weekly = windowReading(rec.weekly, now)
+  const status = textValue(rec.status) || 'unknown'
+  const updatedAt = finiteNumber(rec.updatedAt) ?? 0
+  const usageWarning = status !== 'ok' ? 'Usage unavailable; automatic selection is blocked.'
+    : updatedAt <= 0 || now - updatedAt > 5 * 60_000 || updatedAt > now + 60_000
+      ? 'Usage is stale; waiting for a fresh reading.'
+      : (!session && asRecord(rec.session).usedPercent !== undefined) || (!weekly && asRecord(rec.weekly).usedPercent !== undefined)
+        ? 'A usage window reset; waiting for a fresh reading.' : null
   return {
     id,
     shortId: id === SYSTEM_ACCOUNT_ID ? 'system' : id.slice(0, 6),
@@ -111,8 +117,9 @@ function accountFrom(
     weeklyPercent: weekly?.percent ?? null,
     sessionResetsAt: session?.resetsAt ?? null,
     weeklyResetsAt: weekly?.resetsAt ?? null,
-    status: textValue(rec.status) || 'unknown',
-    updatedAt: finiteNumber(rec.updatedAt) ?? 0
+    status,
+    updatedAt,
+    usageWarning
   }
 }
 
@@ -133,18 +140,24 @@ function candidatesFor(accounts: AccountStatus[], activeAccountId: string): Acco
   return [...managed.slice(index + 1), ...managed.slice(0, index)]
 }
 
-/** Next managed account below the threshold, in Orca's account-list order, wrapping around. */
+export function eligibleAccount(account: AccountStatus, thresholdPercent: number, window: RotationWindow): boolean {
+  const percent = accountPercent(account, window)
+  return account.managed && !account.usageWarning && account.status === 'ok' &&
+    percent !== null && percent < thresholdPercent &&
+    (account.sessionPercent === null || account.sessionPercent < 100) &&
+    (account.weeklyPercent === null || account.weeklyPercent < 100)
+}
+
+/** Lowest observed usage below the threshold; list order breaks ties. */
 export function chooseNextAccount(
   accounts: AccountStatus[],
   activeAccountId: string,
   thresholdPercent: number,
   window: RotationWindow
 ): string | null {
-  for (const candidate of candidatesFor(accounts, activeAccountId)) {
-    const percent = accountPercent(candidate, window)
-    if (percent !== null && percent < thresholdPercent) return candidate.id
-  }
-  return null
+  return candidatesFor(accounts, activeAccountId)
+    .filter((candidate) => eligibleAccount(candidate, thresholdPercent, window))
+    .sort((a, b) => (accountPercent(a, window) ?? 100) - (accountPercent(b, window) ?? 100))[0]?.id ?? null
 }
 
 /** Next managed account for a manual "Switch now", regardless of usage. */
@@ -159,8 +172,23 @@ function labelOf(account: Record<string, unknown>, provider: AccountProvider): s
 
 function usageMapFor(provider: AccountProvider, rateLimits: Record<string, unknown>, activeKey: string): Map<string, unknown> {
   const usage = new Map<string, unknown>()
+  function add(fallbackKey: string, value: unknown) {
+    const reading = asRecord(value)
+    if (!Object.keys(reading).length) return
+    const metadata = asRecord(reading.usageMetadata)
+    const owner = asRecord(metadata.readingAccount)
+    // Top-level usage can still belong to the previous account after selection.
+    const key = Object.prototype.hasOwnProperty.call(owner, 'accountId')
+      ? owner.accountId === null ? SYSTEM_ACCOUNT_ID : usageKey(provider, owner.accountId)
+      : fallbackKey
+    if (!key || (owner.runtime && owner.runtime !== 'host')) return
+    const previous = asRecord(usage.get(key))
+    if (!usage.has(key) || (finiteNumber(reading.updatedAt) ?? 0) >= (finiteNumber(previous.updatedAt) ?? 0)) {
+      usage.set(key, reading)
+    }
+  }
   const top = asRecord(rateLimits[provider])
-  if (Object.keys(top).length > 0) usage.set(activeKey, top)
+  add(activeKey, top)
 
   const cap = provider.charAt(0).toUpperCase() + provider.slice(1)
   const inactive = Array.isArray(rateLimits[`inactive${cap}Accounts`])
@@ -170,7 +198,7 @@ function usageMapFor(provider: AccountProvider, rateLimits: Record<string, unkno
     const rec = asRecord(entry)
     const key = usageKey(provider, rec.accountId)
     const reading = asRecord(rec.rateLimits)
-    if (key && Object.keys(reading).length > 0 && !usage.has(key)) usage.set(key, reading)
+    if (key) add(key, reading)
   }
 
   // Antigravity publishes its per-account readings in a separate array.
@@ -181,7 +209,7 @@ function usageMapFor(provider: AccountProvider, rateLimits: Record<string, unkno
     const rec = asRecord(entry)
     const key = usageKey(provider, rec.accountId)
     const reading = asRecord(rec.rateLimits)
-    if (key && Object.keys(reading).length > 0 && !usage.has(key)) usage.set(key, reading)
+    if (key) add(key, reading)
   }
   return usage
 }
@@ -218,7 +246,9 @@ function parseProvider(
 
   const active = accounts.find((a) => a.active) ?? null
   const activePercent = active ? accountPercent(active, settings.window) : null
-  const thresholdReached = activePercent !== null && activePercent >= settings.thresholdPercent
+  const thresholdReached = !!active && !active.usageWarning &&
+    ((activePercent !== null && activePercent >= settings.thresholdPercent) ||
+      (active.sessionPercent ?? 0) >= 100 || (active.weeklyPercent ?? 0) >= 100)
   const nextAccountId = thresholdReached
     ? chooseNextAccount(accounts, activeKey, settings.thresholdPercent, settings.window)
     : null
@@ -250,18 +280,16 @@ export function parseAccountList(raw: unknown, settings: RotatorSettings, now: n
 export function shouldSwitch(
   status: ProviderStatus,
   settings: RotatorSettings,
-  workingAgents: number,
   now: number,
   cooldownMs: number
 ): boolean {
   if (!settings.enabled || !status.thresholdReached || !status.nextAccountId) return false
-  if (settings.waitForIdle && workingAgents > 0) return false
   if (status.lastSwitch && now - status.lastSwitch.at < cooldownMs) return false
   return true
 }
 
 export function selectArgs(provider: AccountProvider, accountId: string): string[] {
-  return ['account', 'select', '--agent', provider, '--account', accountId]
+  return ['account', 'select', '--agent', provider, '--account', accountId, '--json']
 }
 
 export function windowLabel(window: RotationWindow): string {

@@ -6,11 +6,11 @@ import { dirname, join } from 'node:path'
 
 function cliCandidates(): string[] {
   const win = process.platform === 'win32'
-  const exe = win ? 'orca.exe' : 'orca'
+  const exe = win ? 'orca.exe' : process.platform === 'linux' ? 'orca-ide' : 'orca'
   const candidates: string[] = []
 
   const configured = process.env.ORCA_CLI_COMMAND?.trim()
-  if (configured) candidates.push(configured)
+  if (configured) return [configured]
 
   const here = dirname(process.execPath)
   candidates.push(join(here, 'resources', 'bin', exe))

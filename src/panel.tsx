@@ -15,6 +15,7 @@ import {
   type PanelContext
 } from 'orca'
 import type { AccountProvider, ProviderStatus, RotatorStatus } from './protocol'
+import { chooseNextAccount, accountPercent } from './rotator'
 
 const status = atom<RotatorStatus | null>(null)
 const busy = atom(false)
@@ -36,7 +37,7 @@ function badgeTone(s: RotatorStatus): Tone {
 }
 
 function percentText(value: number | null): string {
-  return value === null ? '—' : `${Math.round(value)}%`
+  return value === null ? 'Unknown' : `${Math.round(value)}% used`
 }
 
 function providerTone(provider: ProviderStatus): Tone {
@@ -100,9 +101,14 @@ export default function Panel() {
         <Badge tone={badgeTone(s)}>{s.enabled ? `${s.thresholdPercent}% · ${windowText}` : 'Paused'}</Badge>
       </Row>
       <Text muted size="xs">
-        Switches each provider's default account when its active account reaches {s.thresholdPercent}% of the {windowText} window
-        {s.waitForIdle ? ', after working agents finish their current turn' : ''}. Existing chats keep their account until restarted.
+        Changes the default for new launches at {s.thresholdPercent}% used in the {windowText} window. Checks every {s.pollSeconds}s.
       </Text>
+      <Card title="Existing chats are not migrated">
+        <Text tone="warning" size="xs">
+          Existing chats can keep using the old account past the threshold. Switch their account in Orca or restart them to move.
+          This plugin cannot enforce a per-chat limit. Used quota only falls when the provider's usage window resets.
+        </Text>
+      </Card>
 
       {e ? <Text tone="danger">{e}</Text> : null}
       {s.lastError ? (
@@ -118,7 +124,12 @@ export default function Panel() {
       ) : (
         s.providers.map((provider) => {
           const active = provider.accounts.find((account) => account.active)
-          const hasOtherManaged = provider.accounts.some((account) => account.managed && !account.active)
+          const hasOtherManaged = provider.provider === 'opencode' || provider.provider === 'devin'
+            ? provider.accounts.some((account) => account.managed && !account.active)
+            : !!chooseNextAccount(provider.accounts, provider.activeAccountId, s.thresholdPercent, s.window)
+          const oldHigh = provider.accounts.filter((account) => !account.active &&
+            ((accountPercent(account, s.window) ?? 0) >= s.thresholdPercent ||
+              (account.sessionPercent ?? 0) >= 100 || (account.weeklyPercent ?? 0) >= 100))
           return (
             <Card
               key={provider.provider}
@@ -127,40 +138,42 @@ export default function Panel() {
             >
               <Stack gap="xs">
                 <Row justify="between">
-                  <Text weight="semibold">{active ? active.label : 'No active account'}</Text>
+                  <Text weight="semibold">{active ? `${active.label} · default` : 'No default account'}</Text>
                   <Badge tone={providerTone(provider)}>{percentText(provider.activePercent)}</Badge>
                 </Row>
-                <Progress label="5-hour window" value={active?.sessionPercent ?? 0} />
-                <Progress label="Weekly window" value={active?.weeklyPercent ?? 0} />
+                {active?.sessionPercent !== null && active?.sessionPercent !== undefined
+                  ? <Progress label="5-hour used" value={active.sessionPercent} /> : <Text muted size="xs">5-hour usage unavailable</Text>}
+                {active?.weeklyPercent !== null && active?.weeklyPercent !== undefined
+                  ? <Progress label="Weekly used" value={active.weeklyPercent} /> : <Text muted size="xs">Weekly usage unavailable</Text>}
                 {provider.accounts.map((account) => (
-                  <Row key={account.id} justify="between">
+                  <Stack key={account.id} gap="xs">
                     <Text muted size="xs">
                       {account.label} · {account.shortId}
-                      {account.active ? ' · active' : ''}
+                      {account.active ? ' · default for new launches' : ''}
                     </Text>
                     <Text size="xs">
-                      {percentText(account.sessionPercent)} / {percentText(account.weeklyPercent)}
+                      5h: {percentText(account.sessionPercent)} · Week: {percentText(account.weeklyPercent)}
                     </Text>
-                  </Row>
+                    {account.usageWarning ? <Text tone="warning" size="xs">{account.usageWarning}</Text> : null}
+                    {account.sessionResetsAt ? <Text muted size="xs">5h reset: {new Date(account.sessionResetsAt).toLocaleString()}</Text> : null}
+                  </Stack>
                 ))}
-                {provider.thresholdReached && provider.nextAccountId && s.workingAgents > 0 ? (
+                {oldHigh.length > 0 ? <Text tone="warning" size="xs">
+                  {oldHigh.map((account) => account.shortId).join(', ')} above threshold. Existing chats may still use these accounts.
+                </Text> : null}
+                {provider.thresholdReached && provider.nextAccountId ? (
                   <Text muted size="xs">
-                    Waiting for {s.workingAgents} working agent{s.workingAgents === 1 ? '' : 's'} to finish before switching.
-                  </Text>
-                ) : null}
-                {provider.thresholdReached && provider.nextAccountId && s.workingAgents === 0 ? (
-                  <Text muted size="xs">
-                    Threshold reached; the next eligible account is queued.
+                    Threshold reached; checking the switch cooldown and current account state.
                   </Text>
                 ) : null}
                 {provider.thresholdReached && !provider.nextAccountId ? (
                   <Text tone="danger" size="xs">
-                    Threshold reached, but no other managed account is below the threshold.
+                    Threshold reached, but no other account has fresh, available quota below it.
                   </Text>
                 ) : null}
                 {provider.lastSwitch ? (
                   <Text muted size="xs">
-                    Last switch: {new Date(provider.lastSwitch.at).toLocaleString()} · {provider.lastSwitch.from.slice(0, 6)} →{' '}
+                    Last default switch{provider.lastSwitch.reason ? ` (${provider.lastSwitch.reason})` : ''}: {new Date(provider.lastSwitch.at).toLocaleString()} · {provider.lastSwitch.from.slice(0, 6)} →{' '}
                     {provider.lastSwitch.to.slice(0, 6)}
                   </Text>
                 ) : null}
@@ -168,7 +181,7 @@ export default function Panel() {
                   <Button
                     variant="outline"
                     onPress={() => void switchNow(provider.provider)}
-                    disabled={b || !hasOtherManaged}
+                    disabled={b || s.busy || !hasOtherManaged}
                   >
                     Switch {provider.label} now
                   </Button>
@@ -187,7 +200,7 @@ export default function Panel() {
 
       <Text muted size="xs">
         Polls every {s.pollSeconds}s · {s.notify ? 'notifications on' : 'notifications off'} ·{' '}
-        {s.waitForIdle ? 'waits for idle' : 'switches immediately'} · providers: {s.providerFilter}
+        defaults only · providers: {s.providerFilter}
       </Text>
     </Stack>
   )

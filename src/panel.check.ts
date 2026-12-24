@@ -22,6 +22,7 @@ const codex: ProviderStatus = {
       sessionResetsAt: 0,
       weeklyResetsAt: 0,
       status: 'ok',
+      usageWarning: null,
       updatedAt: 1
     },
     {
@@ -35,6 +36,7 @@ const codex: ProviderStatus = {
       sessionResetsAt: 0,
       weeklyResetsAt: 0,
       status: 'ok',
+      usageWarning: null,
       updatedAt: 1
     }
   ],
@@ -60,6 +62,7 @@ const claude: ProviderStatus = {
       sessionResetsAt: 0,
       weeklyResetsAt: 0,
       status: 'ok',
+      usageWarning: null,
       updatedAt: 1
     },
     {
@@ -73,6 +76,7 @@ const claude: ProviderStatus = {
       sessionResetsAt: 0,
       weeklyResetsAt: 0,
       status: 'ok',
+      usageWarning: null,
       updatedAt: 1
     }
   ],
@@ -87,7 +91,6 @@ const atThreshold: RotatorStatus = {
   thresholdPercent: 60,
   window: 'session',
   providerFilter: 'all',
-  waitForIdle: true,
   pollSeconds: 60,
   notify: true,
   providers: [codex, claude],
